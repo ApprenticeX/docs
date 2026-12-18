@@ -1,0 +1,57 @@
+[
+  {
+    "title": "Advance Compression",
+    "description": "Compress PDF with maximal quality. Adjust file size as per need. Share save compressed file.",
+    "imageResId": "advance_compression",
+    "marginTop": 5,
+    "marginBottom" : 5,
+    "marginLeft" : 5,
+    "marginRight" : 5,
+    "fontSize": 13,
+    "fontStyle": "bold"
+  },
+  {
+    "title": "Document Protection",
+    "description": "Add biometrics lock on files. Encrypt PDF with password. Manage document password.",
+    "imageResId": "document_protection",
+    "marginTop": 5,
+    "marginBottom" : 5,
+    "marginLeft" : 5,
+    "marginRight" : 5,
+    "fontSize": 13,
+    "fontStyle": "bold"
+  },
+  {
+    "title": "OCR Text",
+    "description": "Extract text from images. Very high OCR accuracy. Supports 50+ languages.",
+    "imageResId": "ocr_text",
+    "marginTop": 5,
+    "marginBottom" : 5,
+    "marginLeft" : 5,
+    "marginRight" : 5,
+    "fontSize": 13,
+    "fontStyle": "bold"
+  },
+  {
+    "title": "PDF Tools",
+    "description": "Merge PDFs into one PDF. Reorder PDF by drag & drop. Split PDF by page number.",
+    "imageResId": "pdf_tools",
+    "marginTop": 5,
+    "marginBottom" : 5,
+    "marginLeft" : 5,
+    "marginRight" : 5,
+    "fontSize": 13,
+    "fontStyle": "bold"
+  },
+  {
+    "title": "Signature",
+    "description": "Scan signature from image/document. Create signature from text. Draw signature on screen.",
+    "imageResId": "signature_image",
+    "marginTop": 5,
+    "marginBottom" : 5,
+    "marginLeft" : 5,
+    "marginRight" : 5,
+    "fontSize": 13,
+    "fontStyle": "bold"
+  }
+]
