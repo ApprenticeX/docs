@@ -17,10 +17,10 @@ import {
 import { loadPdfDocument, renderPdfPage } from '../utils/pdfEngine';
 import './PdfReader.css';
 
-function ReaderPage({ pdfDoc, pageNumber, zoom, registerRef, searchMatches, currentMatchIdx }) {
+function ReaderPage({ pdfDoc, pageNumber, zoom, defaultBaseSize, registerRef, searchMatches, currentMatchIdx }) {
   const canvasRef = useRef(null);
   const wrapRef = useRef(null);
-  const [renderedSize, setRenderedSize] = useState(null);
+  const [pageBaseSize, setPageBaseSize] = useState(null);
   const [isVisible, setIsVisible] = useState(pageNumber <= 3);
 
   useEffect(() => {
@@ -43,14 +43,14 @@ function ReaderPage({ pdfDoc, pageNumber, zoom, registerRef, searchMatches, curr
     return () => observer.disconnect();
   }, []);
 
-  // Measure this specific page's natural aspect ratio immediately
+  // Measure this specific page's natural (scale: 1) dimensions once
   useEffect(() => {
     if (!pdfDoc) return;
     let cancelled = false;
     pdfDoc.getPage(pageNumber).then((page) => {
       if (cancelled) return;
-      const vp = page.getViewport({ scale: zoom });
-      setRenderedSize((prev) =>
+      const vp = page.getViewport({ scale: 1 });
+      setPageBaseSize((prev) =>
         prev && Math.abs(prev.width - vp.width) < 0.5 && Math.abs(prev.height - vp.height) < 0.5
           ? prev
           : { width: vp.width, height: vp.height }
@@ -59,17 +59,12 @@ function ReaderPage({ pdfDoc, pageNumber, zoom, registerRef, searchMatches, curr
     return () => {
       cancelled = true;
     };
-  }, [pdfDoc, pageNumber, zoom]);
+  }, [pdfDoc, pageNumber]);
 
   useEffect(() => {
     if (!pdfDoc || !isVisible || !canvasRef.current) return;
     let cancelled = false;
     renderPdfPage(pdfDoc, pageNumber, canvasRef.current, zoom)
-      .then((res) => {
-        if (!cancelled && res?.viewport) {
-          setRenderedSize({ width: res.viewport.width, height: res.viewport.height });
-        }
-      })
       .catch((err) => {
         if (!cancelled) console.error(`Error rendering page ${pageNumber}:`, err);
       });
@@ -78,7 +73,11 @@ function ReaderPage({ pdfDoc, pageNumber, zoom, registerRef, searchMatches, curr
     };
   }, [pdfDoc, pageNumber, zoom, isVisible]);
 
-  const displaySize = renderedSize || { width: 320, height: 450 };
+  const base = pageBaseSize || defaultBaseSize;
+  const displaySize = {
+    width: base.width * zoom,
+    height: base.height * zoom,
+  };
   const pageMatches = searchMatches.filter((m) => m.pageNumber === pageNumber);
 
   return (
@@ -141,6 +140,7 @@ export default function PdfReader({
   const searchInputRef = useRef(null);
   const pinchRef = useRef(null);
   const pendingScrollRef = useRef(null);
+  const needsInitialAlignRef = useRef(false);
 
   const computeIdealZoom = useCallback((vpWidth) => {
     const el = viewportRef.current;
@@ -173,9 +173,19 @@ export default function PdfReader({
   );
 
   useLayoutEffect(() => {
-    const pending = pendingScrollRef.current;
     const el = viewportRef.current;
-    if (pending && el) {
+    if (!el) return;
+
+    if (needsInitialAlignRef.current && !loading && pdfDoc) {
+      el.scrollLeft = Math.max(0, (el.scrollWidth - el.clientWidth) / 2);
+      el.scrollTop = 0;
+      needsInitialAlignRef.current = false;
+      pendingScrollRef.current = null;
+      return;
+    }
+
+    const pending = pendingScrollRef.current;
+    if (pending) {
       if (pending.centerHorizontal) {
         el.scrollLeft = Math.max(0, (el.scrollWidth - el.clientWidth) / 2);
       } else {
@@ -184,7 +194,7 @@ export default function PdfReader({
       el.scrollTop = pending.top;
       pendingScrollRef.current = null;
     }
-  }, [zoom]);
+  }, [loading, pdfDoc, zoom]);
 
   const handleFitWidth = useCallback(async () => {
     const el = viewportRef.current;
@@ -201,6 +211,10 @@ export default function PdfReader({
       }
     }
     const nextZoom = Number(Math.min(4.0, Math.max(0.05, availW / pageW)).toFixed(3));
+    if (nextZoom === zoom) {
+      el.scrollLeft = Math.max(0, (el.scrollWidth - el.clientWidth) / 2);
+      return;
+    }
     const ratio = nextZoom / zoom;
     pendingScrollRef.current = {
       left: 0,
@@ -279,13 +293,15 @@ export default function PdfReader({
       stackRef.current.style.transformOrigin = '';
     }
     const nextZoom = Number(Math.min(4.0, Math.max(0.05, p.startZoom * p.lastScale)).toFixed(3));
-    const ratio = nextZoom / p.startZoom;
-    pendingScrollRef.current = {
-      left: Math.max(0, p.contentX * ratio - p.lastMidX),
-      top: Math.max(0, p.contentY * ratio - p.lastMidY),
-    };
-    setZoom(nextZoom);
-  }, []);
+    if (nextZoom !== zoom) {
+      const ratio = nextZoom / p.startZoom;
+      pendingScrollRef.current = {
+        left: Math.max(0, p.contentX * ratio - p.lastMidX),
+        top: Math.max(0, p.contentY * ratio - p.lastMidY),
+      };
+      setZoom(nextZoom);
+    }
+  }, [zoom]);
 
   useEffect(() => {
     if (!pdfBytes) return;
@@ -296,13 +312,14 @@ export default function PdfReader({
         const firstPage = await loaded.getPage(1);
         const vp1 = firstPage.getViewport({ scale: 1 });
         if (cancelled) return;
+        const initialZoom = computeIdealZoom(vp1.width);
+        needsInitialAlignRef.current = true;
+        pendingScrollRef.current = null;
         setPdfDoc(loaded);
         setNumPages(count);
         setCurrentPage(1);
         setPageInput('1');
         setBaseSize({ width: vp1.width, height: vp1.height });
-        const initialZoom = computeIdealZoom(vp1.width);
-        pendingScrollRef.current = { left: 0, top: 0, centerHorizontal: true };
         setZoom(initialZoom);
         setLoading(false);
       })
@@ -615,6 +632,7 @@ export default function PdfReader({
                 pdfDoc={pdfDoc}
                 pageNumber={p}
                 zoom={zoom}
+                defaultBaseSize={baseSize}
                 registerRef={registerPageRef}
                 searchMatches={searchMatches}
                 currentMatchIdx={currentMatchIdx}
