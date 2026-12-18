@@ -17,7 +17,7 @@ import {
 import { loadPdfDocument, renderPdfPage } from '../utils/pdfEngine';
 import './PdfReader.css';
 
-function ReaderPage({ pdfDoc, pageNumber, zoom, baseSize, registerRef, searchMatches, currentMatchIdx }) {
+function ReaderPage({ pdfDoc, pageNumber, zoom, registerRef, searchMatches, currentMatchIdx }) {
   const canvasRef = useRef(null);
   const wrapRef = useRef(null);
   const [renderedSize, setRenderedSize] = useState(null);
@@ -43,6 +43,24 @@ function ReaderPage({ pdfDoc, pageNumber, zoom, baseSize, registerRef, searchMat
     return () => observer.disconnect();
   }, []);
 
+  // Measure this specific page's natural aspect ratio immediately
+  useEffect(() => {
+    if (!pdfDoc) return;
+    let cancelled = false;
+    pdfDoc.getPage(pageNumber).then((page) => {
+      if (cancelled) return;
+      const vp = page.getViewport({ scale: zoom });
+      setRenderedSize((prev) =>
+        prev && Math.abs(prev.width - vp.width) < 0.5 && Math.abs(prev.height - vp.height) < 0.5
+          ? prev
+          : { width: vp.width, height: vp.height }
+      );
+    }).catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [pdfDoc, pageNumber, zoom]);
+
   useEffect(() => {
     if (!pdfDoc || !isVisible || !canvasRef.current) return;
     let cancelled = false;
@@ -60,10 +78,7 @@ function ReaderPage({ pdfDoc, pageNumber, zoom, baseSize, registerRef, searchMat
     };
   }, [pdfDoc, pageNumber, zoom, isVisible]);
 
-  const displaySize = renderedSize || {
-    width: (baseSize?.width || 612) * zoom,
-    height: (baseSize?.height || 792) * zoom,
-  };
+  const displaySize = renderedSize || { width: 320, height: 450 };
   const pageMatches = searchMatches.filter((m) => m.pageNumber === pageNumber);
 
   return (
@@ -122,6 +137,7 @@ export default function PdfReader({
   const viewportRef = useRef(null);
   const pageRefs = useRef(new Map());
   const searchInputRef = useRef(null);
+  const pinchRef = useRef(null);
 
   const computeIdealZoom = useCallback((vpWidth) => {
     const el = viewportRef.current;
@@ -129,7 +145,35 @@ export default function PdfReader({
     const isMobile = window.innerWidth <= 768;
     const availW = Math.max(200, el.clientWidth - (isMobile ? 8 : 48));
     const targetW = isMobile ? availW : Math.min(860, availW);
-    return Number(Math.min(2.5, Math.max(0.15, targetW / vpWidth)).toFixed(3));
+    return Number(Math.min(2.5, Math.max(0.05, targetW / vpWidth)).toFixed(3));
+  }, []);
+
+  const stepZoom = useCallback((factor) => {
+    setZoom((z) => Number(Math.min(4.0, Math.max(0.05, z * factor)).toFixed(3)));
+  }, []);
+
+  const handleTouchStart = useCallback((e) => {
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchRef.current = { dist: Math.hypot(dx, dy), startZoom: zoom };
+    }
+  }, [zoom]);
+
+  const handleTouchMove = useCallback((e) => {
+    if (e.touches.length === 2 && pinchRef.current) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      if (pinchRef.current.dist > 10) {
+        const next = pinchRef.current.startZoom * (dist / pinchRef.current.dist);
+        setZoom(Number(Math.min(4.0, Math.max(0.05, next)).toFixed(3)));
+      }
+    }
+  }, []);
+
+  const handleTouchEnd = useCallback(() => {
+    pinchRef.current = null;
   }, []);
 
   useEffect(() => {
@@ -369,15 +413,15 @@ export default function PdfReader({
 
           <button
             type="button"
-            className="simple-btn hide-xs"
-            onClick={() => setZoom((z) => Math.max(0.35, Number((z - 0.15).toFixed(2))))}
+            className="simple-btn"
+            onClick={() => stepZoom(0.8)}
             title="Zoom out"
           >
             <ZoomOut size={17} />
           </button>
           <button
             type="button"
-            className="simple-btn hide-xs"
+            className="simple-btn"
             onClick={() => setZoom(computeIdealZoom(baseSize.width))}
             title="Fit width"
           >
@@ -385,8 +429,8 @@ export default function PdfReader({
           </button>
           <button
             type="button"
-            className="simple-btn hide-xs"
-            onClick={() => setZoom((z) => Math.min(2.5, Number((z + 0.15).toFixed(2))))}
+            className="simple-btn"
+            onClick={() => stepZoom(1.25)}
             title="Zoom in"
           >
             <ZoomIn size={17} />
@@ -394,14 +438,14 @@ export default function PdfReader({
 
           <button
             type="button"
-            className="simple-btn"
+            className="simple-btn hide-xs"
             onClick={() => setDarkBackdrop((d) => !d)}
             title="Toggle background"
           >
             {darkBackdrop ? <Sun size={17} /> : <Moon size={17} />}
           </button>
 
-          <button type="button" className="simple-btn" onClick={handleDownload} title="Download PDF">
+          <button type="button" className="simple-btn hide-xs" onClick={handleDownload} title="Download PDF">
             <Download size={17} />
           </button>
 
@@ -419,6 +463,9 @@ export default function PdfReader({
         ref={viewportRef}
         className="simple-reader-viewport"
         onScroll={handleScroll}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
       >
         {loading ? (
           <div className="simple-loading">
@@ -433,7 +480,6 @@ export default function PdfReader({
                 pdfDoc={pdfDoc}
                 pageNumber={p}
                 zoom={zoom}
-                baseSize={baseSize}
                 registerRef={registerPageRef}
                 searchMatches={searchMatches}
                 currentMatchIdx={currentMatchIdx}
