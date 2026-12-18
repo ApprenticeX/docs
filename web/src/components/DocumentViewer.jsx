@@ -21,6 +21,7 @@ export default function DocumentViewer({
   onUpdateDoc,
   onEditPage,
   onAddPage,
+  onConvertToPdf,
 }) {
   const [activeIdx, setActiveIdx] = useState(0);
   const [editingTitle, setEditingTitle] = useState(false);
@@ -117,6 +118,15 @@ export default function DocumentViewer({
           <button className="btn-secondary" onClick={onAddPage}>
             <Plus size={16} /> Add Page
           </button>
+          {onConvertToPdf && (
+            <button
+              className="btn-secondary"
+              onClick={onConvertToPdf}
+              title="Open in FolioPDF Reader & Editor (Annotate, Watermark, Page Numbers)"
+            >
+              <FileText size={16} /> Edit as PDF
+            </button>
+          )}
           <button className="btn-primary" onClick={() => setShowPdfModal(true)}>
             <Share2 size={16} /> Export / Share
           </button>

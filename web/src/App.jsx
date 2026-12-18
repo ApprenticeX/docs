@@ -13,6 +13,8 @@ import {
   FileText,
   RotateCcw,
   Layers,
+  FileUp,
+  BookOpen,
 } from 'lucide-react';
 import {
   DEFAULT_FOLDERS,
@@ -22,11 +24,19 @@ import {
   saveSignatures,
 } from './utils/storage';
 import { applyScanFilter } from './utils/scannerEngine';
+import {
+  loadPdfDocument,
+  renderPdfThumbnail,
+  createPdfFromImageUrls,
+} from './utils/pdfEngine';
+import { savePdfBlob, loadPdfBlob, deletePdfBlob } from './utils/pdfStorage';
 import Logo from './components/Logo';
 import CameraScanner from './components/CameraScanner';
 import PerspectiveCropper from './components/PerspectiveCropper';
 import PageEditor from './components/PageEditor';
 import DocumentViewer from './components/DocumentViewer';
+import PdfReader from './components/PdfReader';
+import PdfEditor from './components/PdfEditor';
 import './App.css';
 
 export default function App() {
@@ -38,6 +48,7 @@ export default function App() {
   const [searchQuery, setSearchQuery] = useState('');
   const [viewMode, setViewMode] = useState('grid'); // 'grid' | 'list'
   const [openDocId, setOpenDocId] = useState(null);
+  const [pdfMode, setPdfMode] = useState('reader'); // 'reader' | 'editor'
 
   // Scan / Edit pipeline state
   const [showCamera, setShowCamera] = useState(false);
@@ -45,8 +56,10 @@ export default function App() {
   const [editTarget, setEditTarget] = useState(null); // { docId, pageIdx, page, isNew }
   const [targetDocForNewPage, setTargetDocForNewPage] = useState(null);
   const [sessionPages, setSessionPages] = useState([]);
+  const [activePdfState, setActivePdfState] = useState({ docId: null, bytes: null, loading: false });
 
   const quickUploadRef = useRef(null);
+  const pdfUploadRef = useRef(null);
 
   useEffect(() => {
     saveDocuments(docs);
@@ -60,6 +73,33 @@ export default function App() {
     () => docs.find((d) => d.id === openDocId) || null,
     [docs, openDocId]
   );
+
+  useEffect(() => {
+    const targetId = openDoc?.kind === 'pdf' ? openDoc.id : null;
+    if (!targetId) return;
+    let cancelled = false;
+    loadPdfBlob(targetId)
+      .then((bytes) => {
+        if (!cancelled) {
+          setActivePdfState({ docId: targetId, bytes, loading: false });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setActivePdfState({ docId: targetId, bytes: null, loading: false });
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [openDoc?.id, openDoc?.kind]);
+
+  const activePdfBytes =
+    openDoc?.kind === 'pdf' && activePdfState.docId === openDoc.id
+      ? activePdfState.bytes
+      : null;
+  const loadingPdf =
+    openDoc?.kind === 'pdf' && activePdfState.docId !== openDoc.id;
 
   const filteredDocs = useMemo(() => {
     return docs.filter((d) => {
@@ -101,6 +141,7 @@ export default function App() {
 
   function handlePermanentDelete(docId, e) {
     e.stopPropagation();
+    deletePdfBlob(docId).catch(() => {});
     setDocs((prev) => prev.filter((d) => d.id !== docId));
   }
 
@@ -280,30 +321,124 @@ export default function App() {
     }
   }
 
+  async function importPdfFiles(files) {
+    for (const file of files) {
+      const buf = await file.arrayBuffer();
+      const bytes = new Uint8Array(buf);
+      const { pdfDoc, numPages } = await loadPdfDocument(bytes);
+      const thumbUrl = await renderPdfThumbnail(pdfDoc, 1, 360);
+      const docId = `pdf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      await savePdfBlob(docId, bytes);
+      const newDoc = {
+        id: docId,
+        kind: 'pdf',
+        title: file.name.replace(/\.pdf$/i, ''),
+        folder: selectedFolder === 'All Documents' ? 'Notes' : selectedFolder,
+        tags: ['PDF'],
+        favorite: false,
+        trashed: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        notes: '',
+        pageCount: numPages,
+        thumbUrl,
+        pages: [],
+      };
+      setDocs((prev) => [newDoc, ...prev]);
+      setNav('docs');
+      setPdfMode('reader');
+      setOpenDocId(docId);
+    }
+  }
+
+  async function handlePdfUpload(e) {
+    const files = Array.from(e.target.files || []).filter(
+      (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
+    );
+    e.target.value = '';
+    if (!files.length) return;
+    await importPdfFiles(files);
+  }
+
+  async function handleConvertScanToPdf(scanDoc) {
+    const imageUrls = (scanDoc.pages || [])
+      .map((p) => p.editedUrl || p.originalUrl)
+      .filter(Boolean);
+    if (!imageUrls.length) return;
+    const bytes = await createPdfFromImageUrls(imageUrls);
+    const { pdfDoc, numPages } = await loadPdfDocument(bytes);
+    const thumbUrl = await renderPdfThumbnail(pdfDoc, 1, 360);
+    const docId = `pdf-${Date.now()}`;
+    await savePdfBlob(docId, bytes);
+    const pdfEntry = {
+      id: docId,
+      kind: 'pdf',
+      title: `${scanDoc.title} (PDF)`,
+      folder: scanDoc.folder || 'Notes',
+      tags: ['PDF', ...(scanDoc.tags || [])],
+      favorite: false,
+      trashed: false,
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+      notes: scanDoc.notes || '',
+      pageCount: numPages,
+      thumbUrl,
+      pages: [],
+    };
+    setDocs((prev) => [pdfEntry, ...prev]);
+    setOpenDocId(docId);
+  }
+
+  async function handleUpdatePdfBytes(docId, newBytes, pageCount, thumbUrl) {
+    await savePdfBlob(docId, newBytes);
+    setActivePdfState({ docId, bytes: newBytes, loading: false });
+    setDocs((prev) =>
+      prev.map((d) =>
+        d.id === docId
+          ? {
+              ...d,
+              pageCount: pageCount ?? d.pageCount,
+              thumbUrl: thumbUrl ?? d.thumbUrl,
+              updatedAt: new Date().toISOString(),
+            }
+          : d
+      )
+    );
+  }
+
   function handleQuickImport(e) {
     const files = Array.from(e.target.files || []);
     if (!files.length) return;
-    Promise.all(
-      files.map(
-        (file) =>
-          new Promise((resolve) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result);
-            reader.readAsDataURL(file);
-          })
-      )
-    ).then((urls) => {
-      if (urls.length === 1) {
-        handleCaptureSingle(urls[0]);
-      } else {
-        handleCaptureBatch(urls);
-      }
-    });
+    const pdfFiles = files.filter(
+      (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
+    );
+    const imageFiles = files.filter((f) => !pdfFiles.includes(f));
+    if (pdfFiles.length) {
+      importPdfFiles(pdfFiles);
+    }
+    if (imageFiles.length) {
+      Promise.all(
+        imageFiles.map(
+          (file) =>
+            new Promise((resolve) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(reader.result);
+              reader.readAsDataURL(file);
+            })
+        )
+      ).then((urls) => {
+        if (urls.length === 1) {
+          handleCaptureSingle(urls[0]);
+        } else {
+          handleCaptureBatch(urls);
+        }
+      });
+    }
     e.target.value = '';
   }
 
   function handleMergeAllVisible() {
-    const active = docs.filter((d) => !d.trashed);
+    const active = docs.filter((d) => !d.trashed && d.kind !== 'pdf');
     if (active.length < 2) return;
     const mergedPages = active.flatMap((d) =>
       d.pages.map((p, i) => ({ ...p, id: `merged-${Date.now()}-${d.id}-${i}` }))
@@ -331,8 +466,8 @@ export default function App() {
         <div className="brand">
           <Logo size={36} />
           <div>
-            <h1>DocScan</h1>
-            <span>Smart Scanner</span>
+            <h1>FolioPDF</h1>
+            <span>Local PDF &amp; Scan</span>
           </div>
         </div>
 
@@ -344,6 +479,13 @@ export default function App() {
           }}
         >
           <Camera size={18} /> New Scan
+        </button>
+
+        <button
+          className="btn-secondary scan-cta"
+          onClick={() => pdfUploadRef.current?.click()}
+        >
+          <BookOpen size={17} /> Open PDF
         </button>
 
         <nav className="side-nav">
@@ -426,6 +568,13 @@ export default function App() {
 
               <button
                 className="btn-secondary"
+                onClick={() => pdfUploadRef.current?.click()}
+              >
+                <FileUp size={16} /> Open PDF
+              </button>
+
+              <button
+                className="btn-secondary"
                 onClick={() => quickUploadRef.current?.click()}
               >
                 <Upload size={16} /> Import Image
@@ -453,23 +602,82 @@ export default function App() {
 
         <main className="content-area">
           {openDoc ? (
-            <DocumentViewer
-              doc={openDoc}
-              onBack={() => setOpenDocId(null)}
-              onUpdateDoc={handleUpdateDoc}
-              onAddPage={() => {
-                setTargetDocForNewPage(openDoc.id);
-                setShowCamera(true);
-              }}
-              onEditPage={(pageIdx) =>
-                setEditTarget({
-                  docId: openDoc.id,
-                  pageIdx,
-                  page: openDoc.pages[pageIdx],
-                  isNew: false,
-                })
-              }
-            />
+            openDoc.kind === 'pdf' ? (
+              loadingPdf || !activePdfBytes ? (
+                <div className="empty-state">
+                  <FileText size={40} className="empty-icon" />
+                  <h3>Loading PDF...</h3>
+                  <p>Opening local document from device storage.</p>
+                </div>
+              ) : pdfMode === 'editor' ? (
+                <PdfEditor
+                  doc={openDoc}
+                  pdfBytes={activePdfBytes}
+                  onBack={() => {
+                    setPdfMode('reader');
+                    setOpenDocId(null);
+                  }}
+                  onSwitchToReader={() => setPdfMode('reader')}
+                  onUpdatePdfBytes={(newBytes, pageCount, thumbUrl) =>
+                    handleUpdatePdfBytes(openDoc.id, newBytes, pageCount, thumbUrl)
+                  }
+                  onRenameDoc={(newTitle) =>
+                    handleUpdateDoc({
+                      ...openDoc,
+                      title: newTitle,
+                      updatedAt: new Date().toISOString(),
+                    })
+                  }
+                  onToggleFavorite={() =>
+                    handleUpdateDoc({
+                      ...openDoc,
+                      favorite: !openDoc.favorite,
+                      updatedAt: new Date().toISOString(),
+                    })
+                  }
+                />
+              ) : (
+                <PdfReader
+                  doc={openDoc}
+                  pdfBytes={activePdfBytes}
+                  onBack={() => setOpenDocId(null)}
+                  onOpenEditor={() => setPdfMode('editor')}
+                  onRenameDoc={(newTitle) =>
+                    handleUpdateDoc({
+                      ...openDoc,
+                      title: newTitle,
+                      updatedAt: new Date().toISOString(),
+                    })
+                  }
+                  onToggleFavorite={() =>
+                    handleUpdateDoc({
+                      ...openDoc,
+                      favorite: !openDoc.favorite,
+                      updatedAt: new Date().toISOString(),
+                    })
+                  }
+                />
+              )
+            ) : (
+              <DocumentViewer
+                doc={openDoc}
+                onBack={() => setOpenDocId(null)}
+                onUpdateDoc={handleUpdateDoc}
+                onAddPage={() => {
+                  setTargetDocForNewPage(openDoc.id);
+                  setShowCamera(true);
+                }}
+                onEditPage={(pageIdx) =>
+                  setEditTarget({
+                    docId: openDoc.id,
+                    pageIdx,
+                    page: openDoc.pages[pageIdx],
+                    isNew: false,
+                  })
+                }
+                onConvertToPdf={() => handleConvertScanToPdf(openDoc)}
+              />
+            )
           ) : (
             <div className="library-page">
               <div className="library-head">
@@ -480,7 +688,9 @@ export default function App() {
                     ? 'Trash'
                     : selectedFolder}
                 </h2>
-                <span className="muted-text">{filteredDocs.length} documents</span>
+                <span className="muted-text">
+                  {filteredDocs.length} {filteredDocs.length === 1 ? 'document' : 'documents'}
+                </span>
               </div>
 
               {filteredDocs.length === 0 ? (
@@ -501,6 +711,12 @@ export default function App() {
                       </button>
                       <button
                         className="btn-secondary"
+                        onClick={() => pdfUploadRef.current?.click()}
+                      >
+                        <FileUp size={16} /> Open PDF
+                      </button>
+                      <button
+                        className="btn-secondary"
                         onClick={() => handleCaptureSingle('/assets/doc_demo.jpg')}
                       >
                         <Sparkles size={16} /> Try Sample Document
@@ -511,12 +727,18 @@ export default function App() {
               ) : (
                 <div className={viewMode === 'grid' ? 'docs-grid' : 'docs-list'}>
                   {filteredDocs.map((d) => {
-                    const thumb = d.pages?.[0]?.editedUrl || d.pages?.[0]?.originalUrl;
+                    const thumb = d.thumbUrl || d.pages?.[0]?.editedUrl || d.pages?.[0]?.originalUrl;
+                    const pageTotal = d.pageCount || d.pages?.length || 0;
                     return (
                       <div
                         key={d.id}
                         className="doc-card"
-                        onClick={() => !d.trashed && setOpenDocId(d.id)}
+                        onClick={() => {
+                          if (!d.trashed) {
+                            setPdfMode('reader');
+                            setOpenDocId(d.id);
+                          }
+                        }}
                       >
                         <div className="doc-thumb">
                           {thumb ? (
@@ -524,7 +746,9 @@ export default function App() {
                           ) : (
                             <FileText size={32} />
                           )}
-                          <span className="page-badge">{d.pages?.length || 0}p</span>
+                          <span className="page-badge">
+                            {d.kind === 'pdf' ? `PDF • ${pageTotal}p` : `${pageTotal}p`}
+                          </span>
                         </div>
                         <div className="doc-meta">
                           <div className="doc-title-row">
@@ -583,6 +807,7 @@ export default function App() {
         </button>
         <button
           className="fab-scan"
+          aria-label="New Scan"
           onClick={() => {
             setTargetDocForNewPage(null);
             setShowCamera(true);
@@ -599,10 +824,19 @@ export default function App() {
       <input
         ref={quickUploadRef}
         type="file"
-        accept="image/*"
+        accept="image/*,application/pdf,.pdf"
         multiple
         hidden
         onChange={handleQuickImport}
+      />
+
+      <input
+        ref={pdfUploadRef}
+        type="file"
+        accept="application/pdf,.pdf"
+        multiple
+        hidden
+        onChange={handlePdfUpload}
       />
 
       {showCamera && (
