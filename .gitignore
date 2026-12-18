@@ -8,8 +8,9 @@ dist/
 .DS_Store
 
 # Android Gradle build artifacts (built in cloud)
-web/android/.gradle/
-web/android/app/build/
-web/android/build/
-web/android/local.properties
-web/android/captures/
+android/.gradle/
+android/app/build/
+android/build/
+android/local.properties
+android/captures/
+web/

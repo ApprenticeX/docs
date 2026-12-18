@@ -120,14 +120,30 @@ export async function renderPdfPage(pdfDoc, pageNumber, canvas, scale = 1.5) {
 
   const page = await pdfDoc.getPage(pageNumber);
   const viewport = page.getViewport({ scale });
-  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
 
-  canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
-  canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
+  // Cap backing-store dimensions so zooming far in on mobile/HiDPI never exceeds GPU limits (black canvas)
+  const MAX_DIM = 4096;
+  const MAX_PIXELS = 12_000_000;
+  let effectiveDpr = rawDpr;
+  if (viewport.width * effectiveDpr > MAX_DIM) {
+    effectiveDpr = MAX_DIM / Math.max(1, viewport.width);
+  }
+  if (viewport.height * effectiveDpr > MAX_DIM) {
+    effectiveDpr = MAX_DIM / Math.max(1, viewport.height);
+  }
+  const totalPixels = viewport.width * viewport.height * effectiveDpr * effectiveDpr;
+  if (totalPixels > MAX_PIXELS) {
+    effectiveDpr = Math.sqrt(MAX_PIXELS / Math.max(1, viewport.width * viewport.height));
+  }
+  effectiveDpr = Math.max(0.25, effectiveDpr);
+
+  canvas.width = Math.max(1, Math.floor(viewport.width * effectiveDpr));
+  canvas.height = Math.max(1, Math.floor(viewport.height * effectiveDpr));
   canvas.style.width = `${viewport.width}px`;
   canvas.style.height = `${viewport.height}px`;
 
-  const transform = dpr !== 1 ? [dpr, 0, 0, dpr, 0, 0] : undefined;
+  const transform = effectiveDpr !== 1 ? [effectiveDpr, 0, 0, effectiveDpr, 0, 0] : undefined;
   const renderTask = page.render({ canvas, viewport, transform });
   canvasRenderTasks.set(canvas, renderTask);
 

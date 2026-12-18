@@ -118,6 +118,7 @@ function ReaderPage({ pdfDoc, pageNumber, zoom, registerRef, searchMatches, curr
 export default function PdfReader({
   doc,
   pdfBytes,
+  settings,
   onBack,
   onOpenEditor,
 }) {
@@ -127,7 +128,7 @@ export default function PdfReader({
   const [pageInput, setPageInput] = useState('1');
   const [zoom, setZoom] = useState(1.0);
   const [baseSize, setBaseSize] = useState({ width: 612, height: 792 });
-  const [darkBackdrop, setDarkBackdrop] = useState(true);
+  const [darkBackdrop, setDarkBackdrop] = useState(() => settings?.readerDefaultBg !== 'light');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchMatches, setSearchMatches] = useState([]);
@@ -145,8 +146,10 @@ export default function PdfReader({
     const el = viewportRef.current;
     if (!el || !vpWidth) return 1.0;
     const isMobile = window.innerWidth <= 768;
-    const availW = Math.max(200, el.clientWidth - (isMobile ? 8 : 48));
-    const targetW = isMobile ? availW : Math.min(860, availW);
+    // Account for .manga-pages-stack horizontal padding (8px on mobile, 24px on desktop) + scrollbar margin
+    const padX = isMobile ? 12 : 36;
+    const availW = Math.max(200, el.clientWidth - padX);
+    const targetW = isMobile ? availW : Math.min(900, availW);
     return Number(Math.min(2.5, Math.max(0.05, targetW / vpWidth)).toFixed(3));
   }, []);
 
@@ -173,7 +176,11 @@ export default function PdfReader({
     const pending = pendingScrollRef.current;
     const el = viewportRef.current;
     if (pending && el) {
-      el.scrollLeft = pending.left;
+      if (pending.centerHorizontal) {
+        el.scrollLeft = Math.max(0, (el.scrollWidth - el.clientWidth) / 2);
+      } else {
+        el.scrollLeft = pending.left;
+      }
       el.scrollTop = pending.top;
       pendingScrollRef.current = null;
     }
@@ -183,7 +190,7 @@ export default function PdfReader({
     const el = viewportRef.current;
     if (!el) return;
     const isMobile = window.innerWidth <= 768;
-    const availW = Math.max(200, el.clientWidth - (isMobile ? 8 : 32));
+    const availW = Math.max(200, el.clientWidth - (isMobile ? 12 : 36));
     let pageW = baseSize.width || 612;
     if (pdfDoc) {
       try {
@@ -198,6 +205,7 @@ export default function PdfReader({
     pendingScrollRef.current = {
       left: 0,
       top: Math.max(0, el.scrollTop * ratio),
+      centerHorizontal: true,
     };
     setZoom(nextZoom);
   }, [pdfDoc, currentPage, baseSize.width, zoom]);
@@ -293,7 +301,9 @@ export default function PdfReader({
         setCurrentPage(1);
         setPageInput('1');
         setBaseSize({ width: vp1.width, height: vp1.height });
-        setZoom(computeIdealZoom(vp1.width));
+        const initialZoom = computeIdealZoom(vp1.width);
+        pendingScrollRef.current = { left: 0, top: 0, centerHorizontal: true };
+        setZoom(initialZoom);
         setLoading(false);
       })
       .catch((err) => {
@@ -304,6 +314,24 @@ export default function PdfReader({
       cancelled = true;
     };
   }, [pdfBytes, computeIdealZoom]);
+
+  // Keep screen awake while reading if enabled in Settings
+  useEffect(() => {
+    if (!settings?.readerKeepAwake || !navigator.wakeLock?.request) return;
+    let wakeLock = null;
+    let cancelled = false;
+    navigator.wakeLock
+      .request('screen')
+      .then((lock) => {
+        if (cancelled) lock.release().catch(() => {});
+        else wakeLock = lock;
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      wakeLock?.release().catch(() => {});
+    };
+  }, [settings?.readerKeepAwake]);
 
   useEffect(() => {
     const onKeyDown = (e) => {
@@ -577,7 +605,10 @@ export default function PdfReader({
             <span>Opening PDF...</span>
           </div>
         ) : (
-          <div ref={stackRef} className="manga-pages-stack">
+          <div
+            ref={stackRef}
+            className={`manga-pages-stack ${settings?.readerGap === 'normal' ? 'gap-normal' : ''}`}
+          >
             {Array.from({ length: numPages }, (_, i) => i + 1).map((p) => (
               <ReaderPage
                 key={p}

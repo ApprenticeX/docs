@@ -15,6 +15,7 @@ import {
   Layers,
   FileUp,
   BookOpen,
+  Settings,
 } from 'lucide-react';
 import {
   DEFAULT_FOLDERS,
@@ -23,6 +24,7 @@ import {
   loadSignatures,
   saveSignatures,
 } from './utils/storage';
+import { loadSettings, saveSettings, applyAppTheme } from './utils/settings';
 import { applyScanFilter } from './utils/scannerEngine';
 import {
   loadPdfDocument,
@@ -37,6 +39,7 @@ import PageEditor from './components/PageEditor';
 import DocumentViewer from './components/DocumentViewer';
 import PdfReader from './components/PdfReader';
 import PdfEditor from './components/PdfEditor';
+import SettingsModal from './components/SettingsModal';
 import './App.css';
 
 export default function App() {
@@ -57,9 +60,24 @@ export default function App() {
   const [targetDocForNewPage, setTargetDocForNewPage] = useState(null);
   const [sessionPages, setSessionPages] = useState([]);
   const [activePdfState, setActivePdfState] = useState({ docId: null, bytes: null, loading: false });
+  const [settings, setSettings] = useState(loadSettings);
+  const [showSettings, setShowSettings] = useState(false);
 
   const quickUploadRef = useRef(null);
   const pdfUploadRef = useRef(null);
+
+  useEffect(() => {
+    saveSettings(settings);
+    applyAppTheme(settings.appTheme);
+  }, [settings]);
+
+  useEffect(() => {
+    if (settings.appTheme !== 'system' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = () => applyAppTheme('system');
+    mq.addEventListener?.('change', onChange);
+    return () => mq.removeEventListener?.('change', onChange);
+  }, [settings.appTheme]);
 
   useEffect(() => {
     saveDocuments(docs);
@@ -578,6 +596,13 @@ export default function App() {
               <span className="count-pill">{docs.filter((d) => d.trashed).length}</span>
             )}
           </button>
+
+          <button
+            className="nav-item"
+            onClick={() => setShowSettings(true)}
+          >
+            <Settings size={17} /> Settings
+          </button>
         </nav>
 
         <div className="folder-section">
@@ -634,6 +659,15 @@ export default function App() {
                 onClick={() => quickUploadRef.current?.click()}
               >
                 <Upload size={16} /> Import Image
+              </button>
+
+              <button
+                className="icon-btn"
+                onClick={() => setShowSettings(true)}
+                title="Settings"
+                aria-label="Settings"
+              >
+                <Settings size={17} />
               </button>
 
               <div className="view-toggle">
@@ -696,6 +730,7 @@ export default function App() {
                 <PdfReader
                   doc={openDoc}
                   pdfBytes={activePdfBytes}
+                  settings={settings}
                   onBack={() => setOpenDocId(null)}
                   onOpenEditor={() => setPdfMode('editor')}
                   onRenameDoc={(newTitle) =>
@@ -935,6 +970,15 @@ export default function App() {
             setEditTarget(null);
             setTargetDocForNewPage(null);
           }}
+        />
+      )}
+
+      {showSettings && (
+        <SettingsModal
+          settings={settings}
+          onUpdateSettings={setSettings}
+          docCount={docs.filter((d) => !d.trashed).length}
+          onClose={() => setShowSettings(false)}
         />
       )}
     </div>
