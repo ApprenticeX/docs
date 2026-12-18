@@ -101,6 +101,62 @@ export default function App() {
   const loadingPdf =
     openDoc?.kind === 'pdf' && activePdfState.docId !== openDoc.id;
 
+  // Handle PDF opened from Android "Open With" / Share intent
+  useEffect(() => {
+    async function consumePendingPdf() {
+      let pending = window.__FOLIO_PENDING_PDF__ || null;
+      window.__FOLIO_PENDING_PDF__ = null;
+
+      if (!pending && window.FolioIntent?.consumePendingPdf) {
+        try {
+          const raw = window.FolioIntent.consumePendingPdf();
+          if (raw) pending = JSON.parse(raw);
+        } catch {
+          // ignore
+        }
+      }
+
+      if (!pending || !pending.base64) return;
+      try {
+        const binary = atob(pending.base64);
+        const bytes = new Uint8Array(binary.length);
+        for (let i = 0; i < binary.length; i++) {
+          bytes[i] = binary.charCodeAt(i);
+        }
+        const { pdfDoc, numPages } = await loadPdfDocument(bytes);
+        const thumbUrl = await renderPdfThumbnail(pdfDoc, 1, 360);
+        const docId = `pdf-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+        await savePdfBlob(docId, bytes);
+        const title = (pending.name || 'Opened PDF').replace(/\.pdf$/i, '');
+        const newDoc = {
+          id: docId,
+          kind: 'pdf',
+          title,
+          folder: 'Notes',
+          tags: ['PDF'],
+          favorite: false,
+          trashed: false,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          notes: '',
+          pageCount: numPages,
+          thumbUrl,
+          pages: [],
+        };
+        setDocs((prev) => [newDoc, ...prev]);
+        setNav('docs');
+        setPdfMode('reader');
+        setOpenDocId(docId);
+      } catch (err) {
+        console.error('Failed to open incoming PDF intent:', err);
+      }
+    }
+
+    consumePendingPdf();
+    window.addEventListener('foliopdf-open-intent', consumePendingPdf);
+    return () => window.removeEventListener('foliopdf-open-intent', consumePendingPdf);
+  }, []);
+
   const filteredDocs = useMemo(() => {
     return docs.filter((d) => {
       if (nav === 'trash') return d.trashed;
@@ -799,27 +855,29 @@ export default function App() {
         </main>
       </div>
 
-      {/* Mobile Bottom Quick Bar */}
-      <div className="mobile-fab-bar">
-        <button onClick={() => setNav('docs')}>
-          <FileText size={18} />
-          <span>Docs</span>
-        </button>
-        <button
-          className="fab-scan"
-          aria-label="New Scan"
-          onClick={() => {
-            setTargetDocForNewPage(null);
-            setShowCamera(true);
-          }}
-        >
-          <Plus size={22} />
-        </button>
-        <button onClick={() => setNav('favorites')}>
-          <Star size={18} />
-          <span>Favorites</span>
-        </button>
-      </div>
+      {/* Mobile Bottom Quick Bar (library only) */}
+      {!openDoc && (
+        <div className="mobile-fab-bar">
+          <button onClick={() => setNav('docs')}>
+            <FileText size={18} />
+            <span>Docs</span>
+          </button>
+          <button
+            className="fab-scan"
+            aria-label="New Scan"
+            onClick={() => {
+              setTargetDocForNewPage(null);
+              setShowCamera(true);
+            }}
+          >
+            <Plus size={22} />
+          </button>
+          <button onClick={() => setNav('favorites')}>
+            <Star size={18} />
+            <span>Favorites</span>
+          </button>
+        </div>
+      )}
 
       <input
         ref={quickUploadRef}

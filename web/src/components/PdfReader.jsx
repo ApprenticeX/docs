@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import {
   ArrowLeft,
   ZoomIn,
@@ -135,9 +135,11 @@ export default function PdfReader({
   const [loading, setLoading] = useState(true);
 
   const viewportRef = useRef(null);
+  const stackRef = useRef(null);
   const pageRefs = useRef(new Map());
   const searchInputRef = useRef(null);
   const pinchRef = useRef(null);
+  const pendingScrollRef = useRef(null);
 
   const computeIdealZoom = useCallback((vpWidth) => {
     const el = viewportRef.current;
@@ -148,32 +150,133 @@ export default function PdfReader({
     return Number(Math.min(2.5, Math.max(0.05, targetW / vpWidth)).toFixed(3));
   }, []);
 
-  const stepZoom = useCallback((factor) => {
-    setZoom((z) => Number(Math.min(4.0, Math.max(0.05, z * factor)).toFixed(3)));
-  }, []);
+  const applyZoomWithAnchor = useCallback(
+    (nextZoomRaw, clientX = null, clientY = null) => {
+      const nextZoom = Number(Math.min(4.0, Math.max(0.05, nextZoomRaw)).toFixed(3));
+      const el = viewportRef.current;
+      if (el && nextZoom !== zoom) {
+        const rect = el.getBoundingClientRect();
+        const vx = clientX !== null ? clientX - rect.left : el.clientWidth / 2;
+        const vy = clientY !== null ? clientY - rect.top : el.clientHeight / 2;
+        const ratio = nextZoom / zoom;
+        pendingScrollRef.current = {
+          left: Math.max(0, (el.scrollLeft + vx) * ratio - vx),
+          top: Math.max(0, (el.scrollTop + vy) * ratio - vy),
+        };
+      }
+      setZoom(nextZoom);
+    },
+    [zoom]
+  );
 
-  const handleTouchStart = useCallback((e) => {
-    if (e.touches.length === 2) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      pinchRef.current = { dist: Math.hypot(dx, dy), startZoom: zoom };
+  useLayoutEffect(() => {
+    const pending = pendingScrollRef.current;
+    const el = viewportRef.current;
+    if (pending && el) {
+      el.scrollLeft = pending.left;
+      el.scrollTop = pending.top;
+      pendingScrollRef.current = null;
     }
   }, [zoom]);
 
-  const handleTouchMove = useCallback((e) => {
-    if (e.touches.length === 2 && pinchRef.current) {
-      const dx = e.touches[0].clientX - e.touches[1].clientX;
-      const dy = e.touches[0].clientY - e.touches[1].clientY;
-      const dist = Math.hypot(dx, dy);
-      if (pinchRef.current.dist > 10) {
-        const next = pinchRef.current.startZoom * (dist / pinchRef.current.dist);
-        setZoom(Number(Math.min(4.0, Math.max(0.05, next)).toFixed(3)));
+  const handleFitWidth = useCallback(async () => {
+    const el = viewportRef.current;
+    if (!el) return;
+    const isMobile = window.innerWidth <= 768;
+    const availW = Math.max(200, el.clientWidth - (isMobile ? 8 : 32));
+    let pageW = baseSize.width || 612;
+    if (pdfDoc) {
+      try {
+        const page = await pdfDoc.getPage(currentPage);
+        pageW = page.getViewport({ scale: 1 }).width;
+      } catch {
+        // fallback to baseSize.width
       }
+    }
+    const nextZoom = Number(Math.min(4.0, Math.max(0.05, availW / pageW)).toFixed(3));
+    const ratio = nextZoom / zoom;
+    pendingScrollRef.current = {
+      left: 0,
+      top: Math.max(0, el.scrollTop * ratio),
+    };
+    setZoom(nextZoom);
+  }, [pdfDoc, currentPage, baseSize.width, zoom]);
+
+  const stepZoom = useCallback(
+    (factor) => {
+      applyZoomWithAnchor(zoom * factor);
+    },
+    [zoom, applyZoomWithAnchor]
+  );
+
+  const handleTouchStart = useCallback(
+    (e) => {
+      if (e.touches.length === 2 && viewportRef.current) {
+        const el = viewportRef.current;
+        const rect = el.getBoundingClientRect();
+        const t0 = e.touches[0];
+        const t1 = e.touches[1];
+        const midX = (t0.clientX + t1.clientX) / 2 - rect.left;
+        const midY = (t0.clientY + t1.clientY) / 2 - rect.top;
+        const dist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
+        pinchRef.current = {
+          startDist: Math.max(10, dist),
+          startZoom: zoom,
+          startScrollLeft: el.scrollLeft,
+          startScrollTop: el.scrollTop,
+          contentX: el.scrollLeft + midX,
+          contentY: el.scrollTop + midY,
+          lastMidX: midX,
+          lastMidY: midY,
+          lastScale: 1,
+        };
+      }
+    },
+    [zoom]
+  );
+
+  const handleTouchMove = useCallback((e) => {
+    if (e.touches.length === 2 && pinchRef.current && viewportRef.current && stackRef.current) {
+      e.preventDefault();
+      const p = pinchRef.current;
+      const rect = viewportRef.current.getBoundingClientRect();
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const curMidX = (t0.clientX + t1.clientX) / 2 - rect.left;
+      const curMidY = (t0.clientY + t1.clientY) / 2 - rect.top;
+      const dist = Math.hypot(t0.clientX - t1.clientX, t0.clientY - t1.clientY);
+
+      const rawScale = dist / p.startDist;
+      const clampedZoom = Math.min(4.0, Math.max(0.05, p.startZoom * rawScale));
+      const r = clampedZoom / p.startZoom;
+
+      const tx = p.startScrollLeft + curMidX - p.contentX * r;
+      const ty = p.startScrollTop + curMidY - p.contentY * r;
+
+      stackRef.current.style.transformOrigin = '0 0';
+      stackRef.current.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${r})`;
+
+      p.lastMidX = curMidX;
+      p.lastMidY = curMidY;
+      p.lastScale = r;
     }
   }, []);
 
   const handleTouchEnd = useCallback(() => {
+    const p = pinchRef.current;
+    if (!p) return;
     pinchRef.current = null;
+    if (stackRef.current) {
+      stackRef.current.style.transform = '';
+      stackRef.current.style.transformOrigin = '';
+    }
+    const nextZoom = Number(Math.min(4.0, Math.max(0.05, p.startZoom * p.lastScale)).toFixed(3));
+    const ratio = nextZoom / p.startZoom;
+    pendingScrollRef.current = {
+      left: Math.max(0, p.contentX * ratio - p.lastMidX),
+      top: Math.max(0, p.contentY * ratio - p.lastMidY),
+    };
+    setZoom(nextZoom);
   }, []);
 
   useEffect(() => {
@@ -422,7 +525,7 @@ export default function PdfReader({
           <button
             type="button"
             className="simple-btn"
-            onClick={() => setZoom(computeIdealZoom(baseSize.width))}
+            onClick={handleFitWidth}
             title="Fit width"
           >
             <Maximize2 size={16} />
@@ -438,7 +541,7 @@ export default function PdfReader({
 
           <button
             type="button"
-            className="simple-btn hide-xs"
+            className="simple-btn"
             onClick={() => setDarkBackdrop((d) => !d)}
             title="Toggle background"
           >
@@ -466,6 +569,7 @@ export default function PdfReader({
         onTouchStart={handleTouchStart}
         onTouchMove={handleTouchMove}
         onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
       >
         {loading ? (
           <div className="simple-loading">
@@ -473,7 +577,7 @@ export default function PdfReader({
             <span>Opening PDF...</span>
           </div>
         ) : (
-          <div className="manga-pages-stack">
+          <div ref={stackRef} className="manga-pages-stack">
             {Array.from({ length: numPages }, (_, i) => i + 1).map((p) => (
               <ReaderPage
                 key={p}
