@@ -44,6 +44,7 @@ export default function App() {
   const [cropTarget, setCropTarget] = useState(null); // { src, targetDocId }
   const [editTarget, setEditTarget] = useState(null); // { docId, pageIdx, page, isNew }
   const [targetDocForNewPage, setTargetDocForNewPage] = useState(null);
+  const [sessionPages, setSessionPages] = useState([]);
 
   const quickUploadRef = useRef(null);
 
@@ -153,23 +154,89 @@ export default function App() {
     }
   }
 
-  function handleCropConfirm(croppedUrl) {
-    const targetDocId = cropTarget?.targetDocId || null;
-    setCropTarget(null);
+  function handleCropAndNext(croppedUrl) {
     const newPage = {
-      id: `page-${Date.now()}`,
+      id: `page-${Date.now()}-${sessionPages.length}`,
       originalUrl: croppedUrl,
       editedUrl: croppedUrl,
       filter: 'magic',
       brightness: 0,
       contrast: 0,
     };
-    setEditTarget({
-      docId: targetDocId,
-      pageIdx: -1,
-      page: newPage,
-      isNew: true,
-    });
+    setSessionPages((prev) => [...prev, newPage]);
+    setCropTarget(null);
+    setShowCamera(true);
+  }
+
+  async function finalizeSessionPages(extraCroppedUrl = null) {
+    const targetDocId = cropTarget?.targetDocId ?? targetDocForNewPage;
+    setCropTarget(null);
+    setShowCamera(false);
+
+    const allRaw = [...sessionPages];
+    if (extraCroppedUrl) {
+      allRaw.push({
+        id: `page-${Date.now()}-${allRaw.length}`,
+        originalUrl: extraCroppedUrl,
+        editedUrl: extraCroppedUrl,
+        filter: 'magic',
+        brightness: 0,
+        contrast: 0,
+      });
+    }
+    setSessionPages([]);
+    if (allRaw.length === 0) return;
+
+    // If only 1 page total, open PageEditor directly for fine-tuning
+    if (allRaw.length === 1) {
+      setEditTarget({
+        docId: targetDocId,
+        pageIdx: -1,
+        page: allRaw[0],
+        isNew: true,
+      });
+      return;
+    }
+
+    // Multiple pages: enhance all with Magic Color and open in DocumentViewer
+    const enhancedPages = await Promise.all(
+      allRaw.map(async (p) => ({
+        ...p,
+        editedUrl: await applyScanFilter(p.originalUrl, 'magic', 0, 0),
+      }))
+    );
+
+    if (targetDocId) {
+      setDocs((prev) =>
+        prev.map((d) =>
+          d.id === targetDocId
+            ? { ...d, pages: [...d.pages, ...enhancedPages], updatedAt: new Date().toISOString() }
+            : d
+        )
+      );
+      setTargetDocForNewPage(null);
+    } else {
+      const newDoc = {
+        id: `doc-${Date.now()}`,
+        title: `Scan ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`,
+        folder: selectedFolder === 'All Documents' ? 'Notes' : selectedFolder,
+        tags: ['Scanned'],
+        favorite: false,
+        trashed: false,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        notes: '',
+        pages: enhancedPages,
+      };
+      setDocs((prev) => [newDoc, ...prev]);
+      setOpenDocId(newDoc.id);
+      setNav('docs');
+      setTargetDocForNewPage(null);
+    }
+  }
+
+  function handleCropConfirm(croppedUrl) {
+    finalizeSessionPages(croppedUrl);
   }
 
   function handleSaveEditedPage(savedPage) {
@@ -540,11 +607,14 @@ export default function App() {
 
       {showCamera && (
         <CameraScanner
+          queuedCount={sessionPages.length}
           onCaptureSingle={handleCaptureSingle}
           onCaptureBatch={handleCaptureBatch}
+          onFinishSession={() => finalizeSessionPages(null)}
           onClose={() => {
             setShowCamera(false);
             setTargetDocForNewPage(null);
+            setSessionPages([]);
           }}
         />
       )}
@@ -552,10 +622,13 @@ export default function App() {
       {cropTarget && (
         <PerspectiveCropper
           imageSrc={cropTarget.src}
+          queuedCount={sessionPages.length}
           onConfirm={handleCropConfirm}
+          onConfirmAndNext={handleCropAndNext}
           onCancel={() => {
             setCropTarget(null);
             setTargetDocForNewPage(null);
+            setSessionPages([]);
           }}
         />
       )}

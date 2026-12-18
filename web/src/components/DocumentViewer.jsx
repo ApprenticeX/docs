@@ -10,6 +10,7 @@ import {
   ChevronRight,
   FileText,
   SlidersHorizontal,
+  Share2,
   X,
 } from 'lucide-react';
 import { exportDocumentToPdf } from '../utils/scannerEngine';
@@ -25,9 +26,10 @@ export default function DocumentViewer({
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState(doc.title);
   const [showPdfModal, setShowPdfModal] = useState(false);
-  const [pdfPageSize, setPdfPageSize] = useState('a4');
+  const [pdfPageSize, setPdfPageSize] = useState('fit');
   const [pdfQuality, setPdfQuality] = useState(0.82);
-  const [pdfHeader, setPdfHeader] = useState(true);
+  const [pdfHeader, setPdfHeader] = useState(false);
+  const [exportName, setExportName] = useState('');
   const [exporting, setExporting] = useState(false);
   const [showNotes, setShowNotes] = useState(false);
 
@@ -59,13 +61,15 @@ export default function DocumentViewer({
     setActiveIdx(Math.max(0, idx - 1));
   }
 
-  async function handleExportPdf() {
+  async function handleExportPdf(mode = 'save') {
     setExporting(true);
     try {
       await exportDocumentToPdf(doc, {
         pageSize: pdfPageSize,
         quality: pdfQuality,
         includeHeader: pdfHeader,
+        fileName: exportName,
+        mode,
       });
       setShowPdfModal(false);
     } finally {
@@ -114,7 +118,7 @@ export default function DocumentViewer({
             <Plus size={16} /> Add Page
           </button>
           <button className="btn-primary" onClick={() => setShowPdfModal(true)}>
-            <Download size={16} /> Export PDF
+            <Share2 size={16} /> Export / Share
           </button>
         </div>
       </div>
@@ -212,7 +216,7 @@ export default function DocumentViewer({
         <div className="modal-backdrop">
           <div className="modal-card pdf-modal">
             <div className="modal-header">
-              <h3>Export & Compress PDF</h3>
+              <h3>Export &amp; Share PDF ({pages.length}p)</h3>
               <button className="icon-btn" onClick={() => setShowPdfModal(false)}>
                 <X size={18} />
               </button>
@@ -220,11 +224,22 @@ export default function DocumentViewer({
 
             <div className="pdf-form">
               <label className="form-field">
+                <span>File Name (Optional)</span>
+                <input
+                  type="text"
+                  className="text-input"
+                  value={exportName}
+                  onChange={(e) => setExportName(e.target.value)}
+                  placeholder={doc.title || 'scanned-document'}
+                />
+              </label>
+
+              <label className="form-field">
                 <span>Page Size</span>
                 <select value={pdfPageSize} onChange={(e) => setPdfPageSize(e.target.value)}>
+                  <option value="fit">Fit to Scan (Zero Margins)</option>
                   <option value="a4">A4 (Standard)</option>
                   <option value="letter">US Letter</option>
-                  <option value="fit">Fit to Scanned Image</option>
                 </select>
               </label>
 
@@ -246,7 +261,7 @@ export default function DocumentViewer({
                   checked={pdfHeader}
                   onChange={(e) => setPdfHeader(e.target.checked)}
                 />
-                <span>Include document title header & page numbers</span>
+                <span>Include document title header &amp; page numbers</span>
               </label>
             </div>
 
@@ -254,8 +269,19 @@ export default function DocumentViewer({
               <button className="btn-secondary" onClick={() => setShowPdfModal(false)}>
                 Cancel
               </button>
-              <button className="btn-primary" onClick={handleExportPdf} disabled={exporting}>
-                <Download size={16} /> {exporting ? 'Generating PDF...' : `Download PDF (${pages.length}p)`}
+              <button
+                className="btn-secondary"
+                onClick={() => handleExportPdf('save')}
+                disabled={exporting}
+              >
+                <Download size={16} /> {exporting ? 'Working...' : 'Save on Device'}
+              </button>
+              <button
+                className="btn-primary"
+                onClick={() => handleExportPdf('share')}
+                disabled={exporting}
+              >
+                <Share2 size={16} /> {exporting ? 'Working...' : 'Share'}
               </button>
             </div>
           </div>

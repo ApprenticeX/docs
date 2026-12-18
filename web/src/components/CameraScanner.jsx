@@ -10,25 +10,34 @@ import {
   CreditCard,
   Layers,
   Sparkles,
+  Zap,
+  ZapOff,
 } from 'lucide-react';
 
 const SCAN_MODES = [
   { id: 'doc', label: 'Document', icon: FileText },
   { id: 'id', label: 'ID Card', icon: CreditCard },
-  { id: 'batch', label: 'Batch', icon: Layers },
+  { id: 'batch', label: 'Multi-Page', icon: Layers },
 ];
 
-export default function CameraScanner({ onCaptureSingle, onCaptureBatch, onClose }) {
+export default function CameraScanner({
+  queuedCount = 0,
+  onCaptureSingle,
+  onCaptureBatch,
+  onFinishSession,
+  onClose,
+}) {
   const videoRef = useRef(null);
   const streamRef = useRef(null);
   const fileInputRef = useRef(null);
 
-  const [mode, setMode] = useState('doc');
+  const [mode, setMode] = useState(queuedCount > 0 ? 'batch' : 'doc');
   const [facingMode, setFacingMode] = useState('environment');
   const [showGrid, setShowGrid] = useState(true);
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
   const [cameraError, setCameraError] = useState('');
   const [cameraReady, setCameraReady] = useState(false);
-  const [batchQueue, setBatchQueue] = useState([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -36,6 +45,9 @@ export default function CameraScanner({ onCaptureSingle, onCaptureBatch, onClose
     async function startCamera() {
       setCameraError('');
       setCameraReady(false);
+      setTorchOn(false);
+      setTorchSupported(false);
+
       if (streamRef.current) {
         streamRef.current.getTracks().forEach((t) => t.stop());
       }
@@ -59,6 +71,13 @@ export default function CameraScanner({ onCaptureSingle, onCaptureBatch, onClose
           return;
         }
         streamRef.current = stream;
+
+        const videoTrack = stream.getVideoTracks()[0];
+        const caps = videoTrack?.getCapabilities?.();
+        if (caps && 'torch' in caps && caps.torch) {
+          setTorchSupported(true);
+        }
+
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
           await videoRef.current.play();
@@ -83,6 +102,18 @@ export default function CameraScanner({ onCaptureSingle, onCaptureBatch, onClose
     };
   }, [facingMode]);
 
+  async function toggleTorch() {
+    const track = streamRef.current?.getVideoTracks()?.[0];
+    if (!track || !torchSupported) return;
+    const next = !torchOn;
+    try {
+      await track.applyConstraints({ advanced: [{ torch: next }] });
+      setTorchOn(next);
+    } catch {
+      setTorchSupported(false);
+    }
+  }
+
   function handleSnap() {
     if (!videoRef.current || !cameraReady) return;
     const video = videoRef.current;
@@ -91,13 +122,8 @@ export default function CameraScanner({ onCaptureSingle, onCaptureBatch, onClose
     canvas.height = video.videoHeight || 720;
     const ctx = canvas.getContext('2d');
     ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-    const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
-
-    if (mode === 'batch') {
-      setBatchQueue((prev) => [...prev, dataUrl]);
-    } else {
-      onCaptureSingle(dataUrl, mode);
-    }
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.94);
+    onCaptureSingle(dataUrl, mode);
   }
 
   function handleFileUpload(e) {
@@ -114,12 +140,13 @@ export default function CameraScanner({ onCaptureSingle, onCaptureBatch, onClose
           })
       )
     ).then((urls) => {
-      if (urls.length === 1 && mode !== 'batch') {
+      if (urls.length === 1) {
         onCaptureSingle(urls[0], mode);
       } else {
         onCaptureBatch(urls);
       }
     });
+    e.target.value = '';
   }
 
   function handleUseSample() {
@@ -133,9 +160,20 @@ export default function CameraScanner({ onCaptureSingle, onCaptureBatch, onClose
           <X size={20} />
         </button>
         <div className="scanner-title">
-          <span>Smart Page Scanner</span>
+          <span>
+            {queuedCount > 0 ? `Scanning Page ${queuedCount + 1}` : 'Smart Page Scanner'}
+          </span>
         </div>
         <div className="scanner-top-actions">
+          <button
+            className={`icon-btn-dark ${torchOn ? 'active' : ''}`}
+            onClick={toggleTorch}
+            disabled={!torchSupported}
+            title={torchSupported ? 'Toggle Flashlight' : 'Flashlight unavailable on this camera'}
+            style={{ opacity: torchSupported ? 1 : 0.4 }}
+          >
+            {torchOn ? <Zap size={18} /> : <ZapOff size={18} />}
+          </button>
           <button
             className={`icon-btn-dark ${showGrid ? 'active' : ''}`}
             onClick={() => setShowGrid((g) => !g)}
@@ -183,18 +221,13 @@ export default function CameraScanner({ onCaptureSingle, onCaptureBatch, onClose
         )}
       </div>
 
-      {batchQueue.length > 0 && (
+      {queuedCount > 0 && (
         <div className="batch-strip">
-          <div className="batch-thumbs">
-            {batchQueue.map((url, idx) => (
-              <div key={idx} className="batch-thumb">
-                <img src={url} alt={`Page ${idx + 1}`} />
-                <span>{idx + 1}</span>
-              </div>
-            ))}
-          </div>
-          <button className="btn-accent" onClick={() => onCaptureBatch(batchQueue)}>
-            <Check size={16} /> Process {batchQueue.length} Pages
+          <span className="muted-text" style={{ color: '#e2e8f0' }}>
+            {queuedCount} page{queuedCount > 1 ? 's' : ''} captured in this document
+          </span>
+          <button className="btn-accent" onClick={onFinishSession}>
+            <Check size={16} /> Finish & Enhance ({queuedCount})
           </button>
         </div>
       )}

@@ -28,6 +28,10 @@ export default function PageEditor({
   const [filter, setFilter] = useState(page.filter || 'magic');
   const [brightness, setBrightness] = useState(page.brightness || 0);
   const [contrast, setContrast] = useState(page.contrast || 0);
+  const [whiteCutoff, setWhiteCutoff] = useState(page.whiteCutoff ?? 198);
+  const [sharpness, setSharpness] = useState(page.sharpness ?? 0.4);
+  const [vibrance, setVibrance] = useState(page.vibrance ?? 1.3);
+  const [bwSensitivity, setBwSensitivity] = useState(page.bwSensitivity ?? 0.24);
   const [activeTab, setActiveTab] = useState('filters'); // 'filters' | 'adjust'
   const [showSigModal, setShowSigModal] = useState(false);
   const [processing, setProcessing] = useState(false);
@@ -35,7 +39,12 @@ export default function PageEditor({
   useEffect(() => {
     let cancelled = false;
     setProcessing(true);
-    applyScanFilter(baseUrl, filter, brightness, contrast)
+    applyScanFilter(baseUrl, filter, brightness, contrast, {
+      whiteCutoff,
+      sharpness,
+      vibrance,
+      bwSensitivity,
+    })
       .then((res) => {
         if (!cancelled) setPreviewUrl(res);
       })
@@ -45,7 +54,7 @@ export default function PageEditor({
     return () => {
       cancelled = true;
     };
-  }, [baseUrl, filter, brightness, contrast]);
+  }, [baseUrl, filter, brightness, contrast, whiteCutoff, sharpness, vibrance, bwSensitivity]);
 
   async function handleRotate() {
     setProcessing(true);
@@ -94,6 +103,10 @@ export default function PageEditor({
                 filter,
                 brightness,
                 contrast,
+                whiteCutoff,
+                sharpness,
+                vibrance,
+                bwSensitivity,
               })
             }
           >
@@ -165,7 +178,7 @@ export default function PageEditor({
 
                 <label className="slider-row">
                   <div>
-                    <span>Contrast</span>
+                    <span>Contrast / Ink Depth</span>
                     <strong>{contrast}</strong>
                   </div>
                   <input
@@ -177,14 +190,85 @@ export default function PageEditor({
                   />
                 </label>
 
+                {filter === 'magic' && (
+                  <>
+                    <label className="slider-row">
+                      <div>
+                        <span>Paper White Cutoff</span>
+                        <strong>{whiteCutoff}</strong>
+                      </div>
+                      <input
+                        type="range"
+                        min={155}
+                        max={230}
+                        value={whiteCutoff}
+                        onChange={(e) => setWhiteCutoff(Number(e.target.value))}
+                      />
+                    </label>
+
+                    <label className="slider-row">
+                      <div>
+                        <span>Ink Vibrancy</span>
+                        <strong>{vibrance.toFixed(2)}×</strong>
+                      </div>
+                      <input
+                        type="range"
+                        min={0.8}
+                        max={2.0}
+                        step={0.05}
+                        value={vibrance}
+                        onChange={(e) => setVibrance(Number(e.target.value))}
+                      />
+                    </label>
+                  </>
+                )}
+
+                {filter === 'bw' && (
+                  <label className="slider-row">
+                    <div>
+                      <span>B&amp;W Sensitivity</span>
+                      <strong>{bwSensitivity.toFixed(2)}</strong>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.08}
+                      max={0.45}
+                      step={0.01}
+                      value={bwSensitivity}
+                      onChange={(e) => setBwSensitivity(Number(e.target.value))}
+                    />
+                  </label>
+                )}
+
+                {(filter === 'magic' || filter === 'grayscale') && (
+                  <label className="slider-row">
+                    <div>
+                      <span>Sharpness</span>
+                      <strong>{Math.round(sharpness * 100)}%</strong>
+                    </div>
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={sharpness}
+                      onChange={(e) => setSharpness(Number(e.target.value))}
+                    />
+                  </label>
+                )}
+
                 <button
                   className="btn-secondary-dark full-w"
                   onClick={() => {
                     setBrightness(0);
                     setContrast(0);
+                    setWhiteCutoff(198);
+                    setSharpness(0.4);
+                    setVibrance(1.3);
+                    setBwSensitivity(0.24);
                   }}
                 >
-                  Reset Sliders
+                  Reset All
                 </button>
               </div>
             )}
